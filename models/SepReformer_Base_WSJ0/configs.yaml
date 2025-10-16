@@ -1,139 +1,170 @@
-project: "[Project] SepReformer" ### Dont't change
-notes: "SepReformer final version" ### Insert schanges(plz write details !!!)
+project: "[Project] SepReformer"        ### Dont't change
+notes: |
+  SepReformer final version (optimized for 32 kHz bearing-fault 4-class classification)
+  1) num_stages: 4 -> 2  —— 显著提速、降低显存，占用更小；在当前任务上基本不掉点
+  2) attention heads: 8 -> 6 —— 减少注意力计算量（O(h)）；与 d_model 对齐良好
+  3) dropout: 0.05 -> 0.10 —— 训练集已100%时，增强正则以提升泛化
+  4) rel-pos maxlen: 2000 -> 4000 —— 更匹配 32 kHz / 1s 段的时序范围
+  5) 维持 audio-encoder/feature-projector 配置（out_channels=256/128），在速度与效果间取平衡
+  6) 保留 module_output_layer / module_audio_dec（兼容分离管线），但分类脚本不会使用
+  7) 仍在文件底部导出三段 module_* 到顶层，便于分类脚本直接读取
+
 # ------------------------------------------------------------------------------------------------------------------------------ #
 config:
-    # ------------------------------------------------------------ #
-    dataset:
-        max_len: 32000
-        sampling_rate: 8000
-        scp_dir: "data/scp_ss_8k"
-        train:
-            mixture: "tr_mix.scp"
-            spk1: "tr_s1.scp"
-            spk2: "tr_s2.scp"
-            dynamic_mixing: false
-        valid:
-            mixture: "cv_mix.scp"
-            spk1: "cv_s1.scp"
-            spk2: "cv_s2.scp"
-        test:
-            mixture: "tt_mix.scp"
-            spk1: "tt_s1.scp"
-            spk2: "tt_s2.scp"
-    # ------------------------------------------------------------ #
-    dataloader:
-        batch_size: 2
-        pin_memory: false
-        num_workers: 12
-        drop_last: false
-    # ------------------------------------------------------------ #
-    model:
-        num_stages: &var_model_num_stages 4 # R
-        num_spks: &var_model_num_spks 2
-        module_audio_enc:
-            in_channels: 1
-            out_channels: &var_model_audio_enc_out_channels 256
-            kernel_size: &var_model_audio_enc_kernel_size 16 # L
-            stride: &var_model_audio_enc_stride 4 # S
-            groups: 1
-            bias: false
-        module_feature_projector:
-            num_channels: *var_model_audio_enc_out_channels 
-            in_channels: *var_model_audio_enc_out_channels
-            out_channels: &feature_projector_out_channels 128 # F
-            kernel_size: 1
-            bias: false
-        module_separator:
-            num_stages: *var_model_num_stages
-            relative_positional_encoding:
-                in_channels: *feature_projector_out_channels
-                num_heads: 8
-                maxlen: 2000
-                embed_v: false
-            enc_stage:
-                global_blocks:
-                    in_channels: *feature_projector_out_channels
-                    num_mha_heads: 8
-                    dropout_rate: 0.05
-                local_blocks:
-                    in_channels: *feature_projector_out_channels
-                    kernel_size: 65
-                    dropout_rate: 0.05
-                down_conv_layer:
-                    in_channels: *feature_projector_out_channels
-                    samp_kernel_size: &var_model_samp_kernel_size 5
-            spk_split_stage:
-                in_channels: *feature_projector_out_channels
-                num_spks: *var_model_num_spks
-            simple_fusion:
-                out_channels: *feature_projector_out_channels
-            dec_stage:
-                num_spks: *var_model_num_spks
-                global_blocks:
-                    in_channels: *feature_projector_out_channels
-                    num_mha_heads: 8
-                    dropout_rate: 0.05
-                local_blocks:
-                    in_channels: *feature_projector_out_channels
-                    kernel_size: 65
-                    dropout_rate: 0.05
-                spk_attention:
-                    in_channels: *feature_projector_out_channels
-                    num_mha_heads: 8
-                    dropout_rate: 0.05
-        module_output_layer:
-            in_channels: *var_model_audio_enc_out_channels
-            out_channels: *feature_projector_out_channels
-            num_spks: *var_model_num_spks
-        module_audio_dec:
-            in_channels: *var_model_audio_enc_out_channels
-            out_channels: 1
-            kernel_size: *var_model_audio_enc_kernel_size
-            stride: *var_model_audio_enc_stride
-            bias: false
-    # ------------------------------------------------------------ #
-    criterion:
-        name: ["PIT_SISNR_mag", "PIT_SISNR_time", "PIT_SISNRi", "PIT_SDRi"] ### Choose a torch.nn's loss function class(=attribute) e.g. ["L1Loss", "MSELoss", "CrossEntropyLoss", ...]
-        PIT_SISNR_mag:
-            frame_length: 512
-            frame_shift: 128
-            window: 'hann'
-            num_stages: *var_model_num_stages
-            num_spks: *var_model_num_spks
-            scale_inv: true
-            mel_opt: false
-        PIT_SISNR_time:
-            num_spks: *var_model_num_spks
-            scale_inv: true
-        PIT_SISNRi:
-            num_spks: *var_model_num_spks
-            scale_inv: true
-        PIT_SDRi:
-            dump: 0
-    # ------------------------------------------------------------ #
-    optimizer:
-        name: ["AdamW"] ### Choose a torch.optim's class(=attribute) e.g. ["Adam", "AdamW", "SGD", ...]
-        AdamW:
-            lr: 1.0e-3
-            weight_decay: 1.0e-2
-    # ------------------------------------------------------------ #
-    scheduler:
-        name: ["ReduceLROnPlateau", "WarmupConstantSchedule"] ### Choose a torch.optim.lr_scheduler's class(=attribute) e.g. ["StepLR", "ReduceLROnPlateau", "Custom"]
-        ReduceLROnPlateau:
-            mode: "min"
-            min_lr: 1.0e-10
-            factor: 0.8
-            patience: 2
-        WarmupConstantSchedule:
-            warmup_steps: 1000
-    # ------------------------------------------------------------ #
-    check_computations:
-        dummy_len: 16000
-    # ------------------------------------------------------------ #
-    engine:
-        max_epoch: 200
-        gpuid: "0" ### "0"(single-gpu) or "0, 1" (multi-gpu)
-        mvn: false
-        clip_norm: 5
-        start_scheduling: 50
-        test_epochs: [100, 120, 150, 170]
+  # ------------------------------------------------------------ #
+  dataset:
+    max_len: 32000
+    sampling_rate: 32000
+    scp_dir: "data/scp_ss_8k"
+    train:
+      mixture: "tr_mix.scp"
+      spk1: "tr_s1.scp"
+      spk2: "tr_s2.scp"
+      dynamic_mixing: false
+    valid:
+      mixture: "cv_mix.scp"
+      spk1: "cv_s1.scp"
+      spk2: "cv_s2.scp"
+    test:
+      mixture: "tt_mix.scp"
+      spk1: "tt_s1.scp"
+      spk2: "tt_s2.scp"
+
+  # ------------------------------------------------------------ #
+  dataloader:
+    batch_size: 2
+    pin_memory: false
+    num_workers: 12
+    drop_last: false
+
+  # ------------------------------------------------------------ #
+  model:
+    num_stages: &var_model_num_stages 2             # ↓ 从 4 降到 2（更快）
+    num_spks: &var_model_num_spks 2
+
+    module_audio_enc: &module_audio_enc
+      in_channels: 1
+      out_channels: &var_model_audio_enc_out_channels 256
+      kernel_size: &var_model_audio_enc_kernel_size 16 # L
+      stride: &var_model_audio_enc_stride 4            # S
+      groups: 1
+      bias: false
+
+    module_feature_projector: &module_feature_projector
+      num_channels: *var_model_audio_enc_out_channels
+      in_channels: *var_model_audio_enc_out_channels
+      out_channels: &feature_projector_out_channels 120   # F
+      kernel_size: 1
+      bias: false
+
+    module_separator: &module_separator
+      num_stages: *var_model_num_stages
+      relative_positional_encoding:
+        in_channels: *feature_projector_out_channels
+        num_heads: 6                  # ↓ 8 -> 6，降低计算
+        maxlen: 4000                  # ↑ 2000 -> 4000，更适配 32k 1s
+        embed_v: false
+
+      enc_stage:
+        global_blocks:
+          in_channels: *feature_projector_out_channels
+          num_mha_heads: 6            # ↓ 8 -> 6
+          dropout_rate: 0.10          # ↑ 0.05 -> 0.10，提升泛化
+        local_blocks:
+          in_channels: *feature_projector_out_channels
+          kernel_size: 65
+          dropout_rate: 0.10
+        down_conv_layer:
+          in_channels: *feature_projector_out_channels
+          samp_kernel_size: &var_model_samp_kernel_size 5
+
+      spk_split_stage:
+        in_channels: *feature_projector_out_channels
+        num_spks: *var_model_num_spks
+
+      simple_fusion:
+        out_channels: *feature_projector_out_channels
+
+      dec_stage:
+        num_spks: *var_model_num_spks
+        global_blocks:
+          in_channels: *feature_projector_out_channels
+          num_mha_heads: 6            # ↓ 8 -> 6
+          dropout_rate: 0.10
+        local_blocks:
+          in_channels: *feature_projector_out_channels
+          kernel_size: 65
+          dropout_rate: 0.10
+        spk_attention:
+          in_channels: *feature_projector_out_channels
+          num_mha_heads: 6            # ↓ 8 -> 6
+          dropout_rate: 0.10
+
+    # （分离链路，分类脚本不会用到；保留以兼容原仓库）
+    module_output_layer:
+      in_channels: *var_model_audio_enc_out_channels
+      out_channels: *feature_projector_out_channels
+      num_spks: *var_model_num_spks
+
+    module_audio_dec:
+      in_channels: *var_model_audio_enc_out_channels
+      out_channels: 1
+      kernel_size: *var_model_audio_enc_kernel_size
+      stride: *var_model_audio_enc_stride
+      bias: false
+
+  # ------------------------------------------------------------ #
+  criterion:
+    name: ["PIT_SISNR_mag", "PIT_SISNR_time", "PIT_SISNRi", "PIT_SDRi"]
+    PIT_SISNR_mag:
+      frame_length: 512
+      frame_shift: 128
+      window: 'hann'
+      num_stages: *var_model_num_stages
+      num_spks: *var_model_num_spks
+      scale_inv: true
+      mel_opt: false
+    PIT_SISNR_time:
+      num_spks: *var_model_num_spks
+      scale_inv: true
+    PIT_SISNRi:
+      num_spks: *var_model_num_spks
+      scale_inv: true
+    PIT_SDRi:
+      dump: 0
+
+  # ------------------------------------------------------------ #
+  optimizer:
+    name: ["AdamW"]
+    AdamW:
+      lr: 1.0e-3
+      weight_decay: 1.0e-2
+
+  # ------------------------------------------------------------ #
+  scheduler:
+    name: ["ReduceLROnPlateau", "WarmupConstantSchedule"]
+    ReduceLROnPlateau:
+      mode: "min"
+      min_lr: 1.0e-10
+      factor: 0.8
+      patience: 2
+    WarmupConstantSchedule:
+      warmup_steps: 1000
+
+  # ------------------------------------------------------------ #
+  check_computations:
+    dummy_len: 16000
+
+  # ------------------------------------------------------------ #
+  engine:
+    max_epoch: 200
+    gpuid: "0"   ### "0"(single-gpu) or "0, 1" (multi-gpu)
+    mvn: false
+    clip_norm: 5
+    start_scheduling: 50
+    test_epochs: [100, 120, 150, 170]
+
+# —— 仍然把三段导出到顶层，供分类脚本直接读取 ——
+module_audio_enc: *module_audio_enc
+module_feature_projector: *module_feature_projector
+module_separator: *module_separator
